@@ -1,10 +1,11 @@
+
 import streamlit as st
 import pandas as pd
 import joblib
 from pathlib import Path
 
 # -----------------------------
-# Page setup and model loading
+# 1. Page setup and model loading
 # -----------------------------
 st.set_page_config(
     page_title="Customer Churn Prediction",
@@ -13,14 +14,19 @@ st.set_page_config(
 )
 
 MODEL_PATH = Path(__file__).parent / "selected_model.joblib"
+TEST_DATA_PATH = Path(__file__).parent / "test_data.csv"
+
 CHURN_THRESHOLD = 0.70
 FEATURES = ["Recency", "Frequency", "Monetary"]
+
 
 @st.cache_resource
 def load_model():
     return joblib.load(MODEL_PATH)
 
+
 st.title("Customer Churn Prediction Dashboard")
+
 st.write(
     "Predict customer churn using the final XGBoost RFM model. "
     "A customer is classified as high churn risk when the predicted "
@@ -29,6 +35,7 @@ st.write(
 
 try:
     model = load_model()
+
 except Exception as error:
     st.error(
         "The model could not be loaded. Make sure "
@@ -37,29 +44,78 @@ except Exception as error:
     st.exception(error)
     st.stop()
 
+
 # -----------------------------
-# Sidebar
+# 2. Prediction function
+# -----------------------------
+def predict_churn_probabilities(feature_data):
+
+    feature_data = feature_data[FEATURES].copy()
+
+    # Get the feature names used during model training
+    expected_features = getattr(
+        model, "feature_names_in_", None
+    )
+
+    if expected_features is None:
+        expected_features = model.get_booster().feature_names
+
+    # Match input columns with the model's expected columns
+    if expected_features is not None:
+
+        expected_features = list(expected_features)
+
+        if set(expected_features) != set(feature_data.columns):
+            raise ValueError(
+                "Input feature names do not match the model. "
+                f"Expected: {expected_features}"
+            )
+
+        model_input = feature_data[expected_features]
+
+    else:
+        model_input = feature_data.to_numpy()
+
+    # Calculate probabilities for both classes
+    probabilities = model.predict_proba(model_input)
+
+    classes = list(model.classes_)
+
+    class_0_index = classes.index(0)
+    class_1_index = classes.index(1)
+
+    non_churn_probability = probabilities[:, class_0_index]
+    churn_probability = probabilities[:, class_1_index]
+
+    return non_churn_probability, churn_probability
+
+
+# -----------------------------
+# 3. Sidebar
 # -----------------------------
 st.sidebar.header("Model information")
+
 st.sidebar.write("**Model:** XGBoost Classifier")
 st.sidebar.write("**Features:** Recency, Frequency, Monetary")
 st.sidebar.write(f"**Churn threshold:** {CHURN_THRESHOLD:.2f}")
+
 st.sidebar.caption(
-    "Class 1 = churn; Class 0 = non-churn. "
-    "The threshold is applied by this app."
+    "Class 0 = Non-churn | Class 1 = Churn"
 )
 
+
 # -----------------------------
-# Single customer prediction
+# 4. Individual customer prediction
 # -----------------------------
-st.header("1. Predict an individual customer")
+st.header("1. Individual Customer Prediction")
 
 st.write(
-    "Enter the customer's purchase behavior using the same units "
-    "and calculation method used when creating the model features."
+    "Enter the customer's purchasing behavior to predict "
+    "their churn probability."
 )
 
 with st.form("single_customer_form"):
+
     col1, col2, col3 = st.columns(3)
 
     with col1:
@@ -88,41 +144,75 @@ with st.form("single_customer_form"):
 
     submitted = st.form_submit_button("Predict churn")
 
+
 if submitted:
+
     input_data = pd.DataFrame(
         [[recency, frequency, monetary]],
         columns=FEATURES
     )
 
-    probability = float(model.predict_proba(input_data)[0][1])
-    prediction = int(probability >= CHURN_THRESHOLD)
-
-    left, right = st.columns(2)
-    left.metric("Predicted churn probability", f"{probability:.1%}")
-    right.metric(
-        "Classification",
-        "High churn risk" if prediction == 1 else "Low churn risk"
-    )
-
-    if prediction == 1:
-        st.warning(
-            "This customer is classified as high churn risk "
-            "because the predicted probability is at least 70%."
-        )
-    else:
-        st.success(
-            "This customer is classified as low churn risk "
-            "because the predicted probability is below 70%."
+    try:
+        non_churn_prob, churn_prob = predict_churn_probabilities(
+            input_data
         )
 
+        non_churn_prob = float(non_churn_prob[0])
+        churn_prob = float(churn_prob[0])
+
+        prediction = int(churn_prob >= CHURN_THRESHOLD)
+
+        st.subheader("Prediction probabilities")
+
+        col1, col2 = st.columns(2)
+
+        col1.metric(
+            "Non-churn probability (Class 0)",
+            f"{non_churn_prob:.2%}"
+        )
+
+        col2.metric(
+            "Churn probability (Class 1)",
+            f"{churn_prob:.2%}"
+        )
+
+        st.subheader("Final prediction")
+
+        if prediction == 1:
+
+            st.warning(
+                "High churn risk. The predicted churn probability "
+                "is at least 70%."
+            )
+
+        else:
+
+            st.success(
+                "Low churn risk. The predicted churn probability "
+                "is below 70%."
+            )
+
+        st.caption(
+            "The actual churn outcome is unknown for manually "
+            "entered customers, so this section cannot verify "
+            "whether the prediction is correct."
+        )
+
+    except Exception as error:
+        st.error("The individual prediction failed.")
+        st.exception(error)
+
+
 # -----------------------------
-# Batch prediction
+# 5. Batch customer prediction
 # -----------------------------
-st.header("2. Predict churn for multiple customers")
+st.divider()
+
+st.header("2. Batch Customer Prediction")
 
 st.write(
-    "Upload a CSV containing the three model features. "
-    "The column names must be exactly: Recency, Frequency, Monetary."
+    "Upload a CSV containing the three model features: "
+    "Recency, Frequency, and Monetary."
 )
 
 uploaded_file = st.file_uploader(
@@ -131,98 +221,151 @@ uploaded_file = st.file_uploader(
 )
 
 if uploaded_file is not None:
+
     try:
         customer_data = pd.read_csv(uploaded_file)
 
         missing_columns = [
-            column for column in FEATURES
-            if column not in customer_data.columns
+            col for col in FEATURES
+            if col not in customer_data.columns
         ]
 
         if missing_columns:
+
             st.error(
-                "Missing required columns: " + ", ".join(missing_columns)
+                "Missing required columns: "
+                + ", ".join(missing_columns)
             )
+
         elif customer_data.empty:
+
             st.error("The uploaded CSV has no customer records.")
+
         else:
+
             feature_data = customer_data[FEATURES].copy()
 
-            for column in FEATURES:
-                feature_data[column] = pd.to_numeric(
-                    feature_data[column], errors="coerce"
+            for col in FEATURES:
+                feature_data[col] = pd.to_numeric(
+                    feature_data[col],
+                    errors="coerce"
                 )
 
             if feature_data.isna().any().any():
+
                 st.error(
-                    "The three feature columns must contain valid numeric "
-                    "values with no missing entries."
+                    "Feature columns must contain valid numeric "
+                    "values without missing entries."
                 )
+
             elif (feature_data < 0).any().any():
+
                 st.error("RFM feature values cannot be negative.")
+
             else:
-                probabilities = model.predict_proba(feature_data)[:, 1]
+
+                non_churn_prob, churn_prob = (
+                    predict_churn_probabilities(feature_data)
+                )
 
                 results = customer_data.copy()
-                results["Churn_Probability"] = probabilities
+
+                results["Non_Churn_Probability"] = non_churn_prob
+                results["Churn_Probability"] = churn_prob
+
                 results["Predicted_Churn"] = (
-                    results["Churn_Probability"] >= CHURN_THRESHOLD
+                    results["Churn_Probability"]
+                    >= CHURN_THRESHOLD
                 ).astype(int)
-                results["Risk_Level"] = results["Predicted_Churn"].map(
-                    {1: "High Risk", 0: "Low Risk"}
+
+                results["Risk_Level"] = (
+                    results["Predicted_Churn"].map(
+                        {
+                            1: "High Risk",
+                            0: "Low Risk"
+                        }
+                    )
                 )
 
-                st.subheader("Prediction summary")
+                # Prediction summary
+                st.subheader("Prediction Summary")
 
                 total_customers = len(results)
+
                 predicted_churners = int(
                     results["Predicted_Churn"].sum()
                 )
+
                 predicted_non_churners = (
                     total_customers - predicted_churners
                 )
 
-                metric1, metric2, metric3 = st.columns(3)
-                metric1.metric("Customers", f"{total_customers:,}")
-                metric2.metric(
-                    "Predicted churners", f"{predicted_churners:,}"
+                col1, col2, col3 = st.columns(3)
+
+                col1.metric(
+                    "Total customers",
+                    f"{total_customers:,}"
                 )
-                metric3.metric(
+
+                col2.metric(
+                    "Predicted churners",
+                    f"{predicted_churners:,}"
+                )
+
+                col3.metric(
                     "Predicted non-churners",
                     f"{predicted_non_churners:,}"
                 )
 
-                st.subheader("Customer predictions")
-                st.dataframe(results, use_container_width=True)
+                # Display results
+                st.subheader("Customer Predictions")
 
-                # Historical spending exposure, not confirmed future loss.
-                if "Monetary" in results.columns:
-                    predicted_churner_spend = results.loc[
-                        results["Predicted_Churn"] == 1, "Monetary"
+                st.dataframe(
+                    results,
+                    use_container_width=True
+                )
+
+                # Historical spending exposure
+                monetary_values = pd.to_numeric(
+                    results["Monetary"],
+                    errors="coerce"
+                )
+
+                if monetary_values.notna().all():
+
+                    predicted_churner_spend = monetary_values[
+                        results["Predicted_Churn"] == 1
                     ].sum()
 
                     weighted_exposure = (
-                        results["Monetary"] *
-                        results["Churn_Probability"]
+                        monetary_values * results["Churn_Probability"]
                     ).sum()
 
-                    st.subheader("Historical spending exposure")
+                    st.subheader("Historical Spending Exposure")
+
                     exp1, exp2 = st.columns(2)
+
                     exp1.metric(
                         "Historical spending of predicted churners",
                         f"£{predicted_churner_spend:,.2f}"
                     )
+
                     exp2.metric(
                         "Probability-weighted spending estimate",
                         f"£{weighted_exposure:,.2f}"
                     )
+
                     st.caption(
-                        "These figures describe historical spending in the "
-                        "uploaded data. They are model-based exposure "
+                        "These figures describe historical spending "
+                        "in the uploaded data. They are exposure "
                         "estimates, not confirmed future revenue losses."
                     )
 
-                csv_data = results.to_csv(index=False).encode("utf-8")
+                # Download results
+                csv_data = results.to_csv(
+                    index=False
+                ).encode("utf-8")
+
                 st.download_button(
                     "Download prediction results",
                     data=csv_data,
@@ -231,11 +374,201 @@ if uploaded_file is not None:
                 )
 
     except Exception as error:
+
         st.error("The CSV could not be processed.")
         st.exception(error)
 
+
+# -----------------------------
+# 6. Test customer prediction and verification
+# -----------------------------
 st.divider()
+
+st.header("3. Test Customer Prediction & Verification")
+
+st.write(
+    "Select a customer from the unseen test dataset. "
+    "The model will predict churn and compare its prediction "
+    "with the actual churn outcome."
+)
+
+if TEST_DATA_PATH.exists():
+
+    try:
+        test_data = pd.read_csv(TEST_DATA_PATH)
+
+        required_columns = ["Customer ID", "Churn"] + FEATURES
+
+        missing_columns = [
+            col for col in required_columns
+            if col not in test_data.columns
+        ]
+
+        if missing_columns:
+
+            st.error(
+                "Test dataset is missing these columns: "
+                + ", ".join(missing_columns)
+            )
+
+        elif test_data.empty:
+
+            st.error("The test dataset contains no customer records.")
+
+        else:
+
+            # Prepare the test data
+            test_data = test_data.copy()
+
+            for col in FEATURES + ["Churn"]:
+                test_data[col] = pd.to_numeric(
+                    test_data[col],
+                    errors="coerce"
+                )
+
+            valid_rows = (
+                test_data[required_columns[1:]]
+                .notna()
+                .all(axis=1)
+            )
+
+            test_data = test_data.loc[valid_rows].reset_index(drop=True)
+
+            test_data["Customer_ID_Display"] = (
+                test_data["Customer ID"].astype(str)
+            )
+
+            if test_data.empty:
+
+                st.error("No valid customer records were found.")
+
+            else:
+
+                selected_index = st.selectbox(
+                    "Select a test customer",
+                    options=test_data.index.tolist(),
+                    format_func=lambda i: (
+                        f"Customer {test_data.loc[i, 'Customer_ID_Display']}"
+                    )
+                )
+
+                customer = test_data.loc[selected_index]
+
+                customer_features = pd.DataFrame(
+                    [[customer[col] for col in FEATURES]],
+                    columns=FEATURES
+                )
+
+                # Predict before comparing with the actual label
+                non_churn_prob, churn_prob = (
+                    predict_churn_probabilities(customer_features)
+                )
+
+                non_churn_prob = float(non_churn_prob[0])
+                churn_prob = float(churn_prob[0])
+
+                predicted_churn = int(
+                    churn_prob >= CHURN_THRESHOLD
+                )
+
+                actual_churn = int(customer["Churn"])
+
+                if actual_churn not in [0, 1]:
+                    st.error("The actual churn label must be 0 or 1.")
+
+                else:
+
+                    # Customer information
+                    st.subheader("Customer Information")
+
+                    col1, col2, col3 = st.columns(3)
+
+                    col1.metric(
+                        "Recency",
+                        f"{customer['Recency']:.0f} days"
+                    )
+
+                    col2.metric(
+                        "Frequency",
+                        f"{customer['Frequency']:.0f}"
+                    )
+
+                    col3.metric(
+                        "Monetary",
+                        f"£{customer['Monetary']:,.2f}"
+                    )
+
+                    # Both probabilities
+                    st.subheader("Prediction Probabilities")
+
+                    col1, col2 = st.columns(2)
+
+                    col1.metric(
+                        "Non-churn probability (Class 0)",
+                        f"{non_churn_prob:.2%}"
+                    )
+
+                    col2.metric(
+                        "Churn probability (Class 1)",
+                        f"{churn_prob:.2%}"
+                    )
+
+                    # Predicted and actual outcome
+                    st.subheader("Prediction Verification")
+
+                    col1, col2 = st.columns(2)
+
+                    col1.metric(
+                        "Predicted outcome",
+                        "Churn" if predicted_churn == 1
+                        else "Non-churn"
+                    )
+
+                    col2.metric(
+                        "Actual outcome",
+                        "Churn" if actual_churn == 1
+                        else "Non-churn"
+                    )
+
+                    # Compare prediction with actual outcome
+                    if predicted_churn == actual_churn:
+
+                        st.success(
+                            "Correct prediction! The model's prediction "
+                            "matches the actual churn outcome."
+                        )
+
+                    else:
+
+                        st.error(
+                            "Incorrect prediction! The model's prediction "
+                            "does not match the actual churn outcome."
+                        )
+
+                    st.caption(
+                        "The actual churn label is used only for "
+                        "verification after the model makes its prediction."
+                    )
+
+    except Exception as error:
+
+        st.error("Could not process the test customer.")
+        st.exception(error)
+
+else:
+
+    st.info(
+        "The test customer verification feature is not available yet. "
+        "Please add test_data.csv to the same folder as app.py."
+    )
+
+
+# -----------------------------
+# 7. Footer
+# -----------------------------
+st.divider()
+
 st.caption(
-    "Academic project demonstration. Predictions support analysis and "
-    "should not be treated as certainty about future customer behavior."
+    "Academic project demonstration. Predictions support analysis "
+    "and should not be treated as certainty about future customer behavior."
 )
