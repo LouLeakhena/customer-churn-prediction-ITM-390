@@ -1,4 +1,3 @@
-
 import streamlit as st
 import pandas as pd
 import joblib
@@ -70,9 +69,6 @@ except Exception as error:
 
 def predict_churn_probabilities(feature_data):
 
-    # Select only the 3 RFM features
-    feature_data = feature_data[FEATURES].copy()
-
     # Get the feature names used during model training
     expected_features = getattr(
         model,
@@ -83,22 +79,35 @@ def predict_churn_probabilities(feature_data):
     if expected_features is None:
         expected_features = model.get_booster().feature_names
 
-    # Match input columns with the model's expected columns
-    if expected_features is not None:
+    if expected_features is None:
+        expected_features = FEATURES
 
-        expected_features = list(expected_features)
+    expected_features = list(expected_features)
 
-        if set(expected_features) != set(feature_data.columns):
-            raise ValueError(
-                "Input feature names do not match the model. "
-                f"Expected: {expected_features}"
-            )
+    # Check that the model uses the correct RFM features
+    if set(expected_features) != set(FEATURES):
+        raise ValueError(
+            "The model features do not match the dashboard features. "
+            f"Model expects: {expected_features}"
+        )
 
-        feature_data = feature_data[expected_features]
+    # Create a DataFrame with explicit feature names
+    feature_data = pd.DataFrame(
+        feature_data,
+        columns=FEATURES
+    )
 
-    # Calculate probabilities for both classes
-    probabilities = model.predict_proba(feature_data)
+    # Arrange features in the exact training order
+    feature_data = feature_data[expected_features]
 
+    # Predict probabilities.
+    # Feature names and order have already been checked above.
+    probabilities = model.predict_proba(
+        feature_data,
+        validate_features=False
+    )
+
+    # Identify the probability columns for each class
     classes = list(model.classes_)
 
     class_0_index = classes.index(0)
@@ -459,7 +468,7 @@ if TEST_DATA_PATH.exists():
                     errors="coerce"
                 )
 
-            # Remove rows with missing or invalid required values
+            # Remove rows with missing required values
             valid_rows = test_data[TEST_COLUMNS].notna().all(axis=1)
 
             removed_rows = int((~valid_rows).sum())
