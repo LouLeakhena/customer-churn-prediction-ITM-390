@@ -1,3 +1,4 @@
+
 import streamlit as st
 import pandas as pd
 import joblib
@@ -100,8 +101,7 @@ def predict_churn_probabilities(feature_data):
     # Arrange features in the exact training order
     feature_data = feature_data[expected_features]
 
-    # Predict probabilities.
-    # Feature names and order have already been checked above.
+    # Predict probabilities
     probabilities = model.predict_proba(
         feature_data,
         validate_features=False
@@ -431,6 +431,12 @@ if TEST_DATA_PATH.exists():
 
     try:
         test_data = pd.read_csv(TEST_DATA_PATH)
+
+        # Support both Snapshot and SnapshotDate column names
+        if "SnapshotDate" in test_data.columns and "Snapshot" not in test_data.columns:
+            test_data = test_data.rename(
+                columns={"SnapshotDate": "Snapshot"}
+            )
 
         missing_columns = [
             col for col in TEST_COLUMNS
